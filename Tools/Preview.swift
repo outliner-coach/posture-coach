@@ -10,7 +10,9 @@ struct Preview {
             Factor(title: "턱 방향", score: 75, reason: "얼굴의 각도로 보아 턱이 살짝 들린 듯해요.", estimated: true),
             Factor(title: "머리와 어깨 정렬", score: nil, reason: "정면에서는 앞뒤 위치를 확인하기 어려워요."),
             Factor(title: "어깨 균형", score: 50, reason: "한쪽 어깨가 높아 보여요."),
-            Factor(title: "몸통 쏠림", score: 100, reason: "몸통이 중앙에 있어요.")
+            Factor(title: "몸통 쏠림", score: 100, reason: "몸통이 중앙에 있어요."),
+            Factor(title: "어깨 말림", score: 75, reason: "어깨선이 안쪽으로 살짝 모인 듯해요.", estimated: true),
+            Factor(title: "상체 굽힘", score: nil, reason: "정면에서는 상체가 앞으로 얼마나 굽었는지 판단하기 어려워요.")
         ], observation: "머리가 살짝 기울고 한쪽 어깨가 올라가 보여요.",
            tip: "양쪽 어깨에 힘을 빼고 편하게 내려 보세요.")
         let monitor = Monitor(capture: { illustration }, analyze: { _, _ in sample },
@@ -19,7 +21,7 @@ struct Preview {
         monitor.checkNow()
         while monitor.running { await Task.yield() }
 
-        let frame = NSRect(x: 0, y: 0, width: 820, height: 1240)
+        let frame = NSRect(x: 0, y: 0, width: 820, height: 1340)
         let window = NSWindow(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: false)
         let view = NSHostingView(rootView: Dashboard(monitor: monitor).environment(\.displayScale, 2).environment(\.controlActiveState, .key).background(Color(nsColor: .windowBackgroundColor)))
         window.contentView = view

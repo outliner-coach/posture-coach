@@ -11,11 +11,12 @@ func testGemini() throws {
     assert((try? Gemini.parseKey("GEMINI_API_KEY=\"\"")) == nil)
     assert((try? Gemini.parseKey("OTHER_KEY=fixture")) == nil)
 
+    let keys = ["head", "chin", "alignment", "shoulders", "torso", "shoulderRounding", "upperBodyFlexion"]
     func fixture(_ ratings: [String], personPresent: Bool? = true, reason: String = "근거",
                  finish: String = "STOP", estimated: Set<String>? = []) throws -> Data {
         var fields: [String: Any] = ["observation": "관찰", "tip": "안내"]
         if let personPresent { fields["personPresent"] = personPresent }
-        for (key, rating) in zip(["head", "chin", "alignment", "shoulders", "torso"], ratings) {
+        for (key, rating) in zip(keys, ratings) {
             var finding: [String: Any] = ["rating": rating, "reason": reason]
             if let estimated { finding["estimated"] = estimated.contains(key) }
             fields[key] = finding
@@ -28,21 +29,30 @@ func testGemini() throws {
         ])
     }
 
-    let mixed = ["balanced", "slight", "noticeable", "marked", "unseen"]
+    let original = Array(repeating: "balanced", count: 5)
+    let revised = try Gemini.decode(fixture(original + ["slight", "slight"]), status: 200)
+    assert(revised.score == 93)
+    assert(revised.factors.suffix(2).map { $0.title } == ["어깨 말림", "상체 굽힘"])
+    let excluded = try Gemini.decode(fixture(original + ["unseen", "unseen"]), status: 200)
+    assert(excluded.score == 100 && excluded.factors.suffix(2).allSatisfy { $0.score == nil })
+    assert((try? Gemini.decode(fixture(original), status: 200)) == nil)
+    assert((try? Gemini.decode(fixture(original + ["slight"]), status: 200)) == nil)
+
+    let mixed = ["balanced", "slight", "noticeable", "marked", "unseen", "unseen", "unseen"]
     let answer = try Gemini.decode(fixture(mixed), status: 200)
     assert(answer.observation == "관찰" && answer.tip == "안내")
-    assert(answer.factors.map { $0.score } == [100, 75, 50, 25, nil])
+    assert(answer.factors.map { $0.score } == [100, 75, 50, 25, nil, nil, nil])
     assert(answer.factors.allSatisfy { $0.reason == "근거" })
     assert(answer.score == 63 && answer.status == .adjust)
     assert((try? Gemini.decode(fixture(mixed, estimated: nil), status: 200)) == nil)
-    let partial = ["balanced", "noticeable", "unseen", "unseen", "unseen"]
+    let partial = ["balanced", "noticeable", "unseen", "unseen", "unseen", "unseen", "unseen"]
     let weighted = try Gemini.decode(fixture(partial, estimated: ["chin", "torso"]), status: 200)
-    assert(weighted.factors.map { $0.estimated } == [false, true, false, false, false])
+    assert(weighted.factors.map { $0.estimated } == [false, true, false, false, false, false, false])
     assert(weighted.score == 83 && weighted.status == .good)
     let indirect = try Gemini.decode(fixture(partial, estimated: ["head", "chin"]), status: 200)
     assert(indirect.score == 75 && indirect.status == .adjust)
 
-    let unseen = Array(repeating: "unseen", count: 5)
+    let unseen = Array(repeating: "unseen", count: keys.count)
     do {
         _ = try Gemini.decode(fixture(unseen, personPresent: false), status: 200)
         assertionFailure("Expected noPerson for an empty scene")
@@ -62,12 +72,12 @@ func testGemini() throws {
         (["balanced", "balanced", "noticeable"], 83, .adjust)
     ]
     for (visible, score, verdict) in cases {
-        let ratings = visible + Array(repeating: "unseen", count: 5 - visible.count)
+        let ratings = visible + Array(repeating: "unseen", count: keys.count - visible.count)
         let result = try Gemini.decode(fixture(ratings), status: 200)
         assert(result.score == score && result.status == verdict)
     }
     assert((try? Gemini.decode(fixture(["balanced"]), status: 200)) == nil)
-    assert((try? Gemini.decode(fixture(Array(repeating: "unknown", count: 5)), status: 200)) == nil)
+    assert((try? Gemini.decode(fixture(Array(repeating: "unknown", count: keys.count)), status: 200)) == nil)
     assert((try? Gemini.decode(fixture(mixed, reason: " "), status: 200)) == nil)
     assert((try? Gemini.decode(fixture(mixed, finish: "MAX_TOKENS"), status: 200)) == nil)
     let config = Gemini.sessionConfiguration()
@@ -77,6 +87,14 @@ func testGemini() throws {
         assert(request.timeoutInterval == 120)
         let body = try JSONSerialization.jsonObject(with: request.httpBody!) as! [String: Any]
         let generation = body["generationConfig"] as! [String: Any]
+        let schema = generation["responseSchema"] as! [String: Any]
+        let required = schema["required"] as! [String]
+        let properties = schema["properties"] as! [String: Any]
+        for key in keys {
+            assert(required.contains(key))
+            let finding = properties[key] as! [String: Any]
+            assert(finding["required"] as? [String] == ["rating", "estimated", "reason"])
+        }
         if id.hasSuffix("3.8-flash") {
             assert((generation["thinkingConfig"] as? [String: String])?["thinkingLevel"] == "LOW")
         } else {

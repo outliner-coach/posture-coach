@@ -60,6 +60,20 @@ private extension Verdict {
 }
 
 private extension Assessment {
+    var scoreCaption: String {
+        let rated = factors.compactMap(\.score).count
+        let label = score == nil ? "점수 보류" : "참고 점수"
+        return "\(label) · \(factors.count)개 중 \(rated)개 평가" + estimateSuffix
+    }
+
+    var sideViewHint: String? {
+        let missing = factors.filter {
+            $0.score == nil && ($0.title == "어깨 말림" || $0.title == "상체 굽힘")
+        }.map(\.title)
+        guard !missing.isEmpty else { return nil }
+        return missing.joined(separator: "·") + " 미평가 · 측면이나 사선에서 촬영해 보세요."
+    }
+
     var estimateSuffix: String {
         factors.contains { $0.score != nil && $0.estimated } ? " · 추정 포함" : ""
     }
@@ -241,12 +255,17 @@ struct Dashboard: View {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(resultTitle).font(.title2.bold())
                     if let entry {
-                        Text((entry.result.score == nil ? "평가 근거 부족으로 점수 보류" : "사진 기반 참고 점수") + entry.result.estimateSuffix)
+                        Text(entry.result.scoreCaption)
                             .font(.callout).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                 }
                 Spacer()
                 if let entry { Text(entry.date, style: .time).foregroundStyle(.secondary) }
+            }
+            if let hint = entry?.result.sideViewHint {
+                Label(hint, systemImage: "camera")
+                    .font(.callout).fixedSize(horizontal: false, vertical: true)
             }
             layout {
                 photo.frame(maxWidth: .infinity)
