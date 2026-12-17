@@ -12,10 +12,11 @@ func testGemini() throws {
     assert((try? Gemini.parseKey("OTHER_KEY=fixture")) == nil)
 
     let keys = ["head", "chin", "alignment", "shoulders", "torso", "shoulderRounding", "upperBodyFlexion"]
-    func fixture(_ ratings: [String], personPresent: Bool? = true, reason: String = "근거",
+    func fixture(_ ratings: [String], personPresent: Bool? = true, targetAmbiguous: Bool? = false, reason: String = "근거",
                  finish: String = "STOP", estimated: Set<String>? = []) throws -> Data {
         var fields: [String: Any] = ["observation": "관찰", "tip": "안내"]
         if let personPresent { fields["personPresent"] = personPresent }
+        if let targetAmbiguous { fields["targetAmbiguous"] = targetAmbiguous }
         for (key, rating) in zip(keys, ratings) {
             var finding: [String: Any] = ["rating": rating, "reason": reason]
             if let estimated { finding["estimated"] = estimated.contains(key) }
@@ -59,8 +60,13 @@ func testGemini() throws {
     } catch Gemini.Failure.noPerson {
         assert(Gemini.Failure.noPerson.localizedDescription == "사진에서 사람을 찾지 못해 검사를 중단했어요.")
     }
-    let group = try Gemini.decode(fixture(unseen, personPresent: true, reason: "여러 명이 보여요."), status: 200)
-    assert(group.status == .unclear && group.score == nil)
+    for ratings in [unseen, mixed] {
+        do {
+            _ = try Gemini.decode(fixture(ratings, targetAmbiguous: true), status: 200)
+            assertionFailure("Ambiguous subjects must not receive an assessment")
+        } catch Gemini.Failure.targetAmbiguous {}
+    }
+    assert((try? Gemini.decode(fixture(mixed, targetAmbiguous: nil), status: 200)) == nil)
     assert((try? Gemini.decode(fixture(mixed, personPresent: nil), status: 200)) == nil)
 
     let cases: [([String], Int?, Verdict)] = [
@@ -90,6 +96,8 @@ func testGemini() throws {
         let schema = generation["responseSchema"] as! [String: Any]
         let required = schema["required"] as! [String]
         let properties = schema["properties"] as! [String: Any]
+        assert(required.contains("targetAmbiguous"))
+        assert((properties["targetAmbiguous"] as? [String: String])?["type"] == "BOOLEAN")
         for key in keys {
             assert(required.contains(key))
             let finding = properties[key] as! [String: Any]

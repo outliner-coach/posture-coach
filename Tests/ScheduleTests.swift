@@ -36,7 +36,7 @@ func testSchedule() async throws {
         return Data([3])
     }, analyze: { _, _ in
         fatalError("A capture completed after closing must not be uploaded")
-    }, detect: { _ in true }, now: { now }, defaults: nil)
+    }, detect: mockSelection, now: { now }, defaults: nil)
     closing.consent = true
     closing.start(repeating: true)
     try await waitUntil { closing.next == followingMonday }
@@ -51,7 +51,7 @@ func testSchedule() async throws {
     }, analyze: { _, _ in
         uploads += 1
         return Assessment(factors: [], observation: "확인 어려움", tip: "구도를 조정하세요.")
-    }, detect: { _ in true }, now: { saturday }, defaults: nil)
+    }, detect: mockSelection, now: { saturday }, defaults: nil)
     weekend.consent = true
     weekend.start(repeating: true)
     try await waitUntil { weekend.next == followingMonday }
@@ -63,7 +63,7 @@ func testSchedule() async throws {
 
     let empty = Monitor(capture: { Data([2]) }, analyze: { _, _ in
         fatalError("An empty frame must not be uploaded")
-    }, detect: { _ in false }, now: { monday }, defaults: nil)
+    }, detect: { _ in .absent }, now: { monday }, defaults: nil)
     empty.consent = true
     empty.start(repeating: true)
     try await waitUntil { empty.next == monday.addingTimeInterval(600) }
@@ -84,6 +84,53 @@ func testSchedule() async throws {
     guard let frame = bitmap.representation(using: .jpeg, properties: [:]) else {
         throw CocoaError(.fileWriteUnknown)
     }
-    let detected = try await PersonDetector.containsPerson(frame)
-    assert(!detected)
+    guard case .absent = try await PersonDetector.select(frame) else {
+        fatalError("Blank frame was not classified as absent")
+    }
+
+    let face = CGRect(x: 0.39, y: 0, width: 0.2, height: 0.32)
+    let left = CGRect(x: 0, y: 0.04, width: 0.1, height: 0.2)
+    let right = CGRect(x: 0.84, y: 0.07, width: 0.09, height: 0.15)
+    let body = CGRect(x: 0.24, y: 0, width: 0.52, height: 1)
+    guard let box = PersonDetector.region(faces: [left, face, right], bodies: [body]) else {
+        fatalError("The dominant foreground subject should be selected")
+    }
+    assert(box.contains(face) && !box.intersects(left) && !box.intersects(right))
+    assert(PersonDetector.region(faces: [right, left, face], bodies: [body]) == box)
+    assert(PersonDetector.region(faces: [left], bodies: []) == nil)
+    assert(PersonDetector.region(faces: [face.offsetBy(dx: -0.14, dy: 0),
+                                         face.offsetBy(dx: 0.16, dy: 0)], bodies: []) == nil)
+
+    let detachedBody = CGRect(x: 0.24, y: 0.45, width: 0.52, height: 0.55)
+    assert(PersonDetector.region(faces: [face], bodies: [detachedBody]) == nil)
+
+    // Only the upper-right quarter is white. A flipped or full-frame crop must fail.
+    guard let pattern = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 640, pixelsHigh: 480,
+        bitsPerSample: 8, samplesPerPixel: 3, hasAlpha: false, isPlanar: false,
+        colorSpaceName: .deviceRGB, bytesPerRow: 640 * 3, bitsPerPixel: 24),
+          let pixels = pattern.bitmapData else { throw CocoaError(.fileWriteUnknown) }
+    memset(pixels, 0, pattern.bytesPerRow * pattern.pixelsHigh)
+    for y in 0..<240 {
+        memset(pixels.advanced(by: y * pattern.bytesPerRow + 320 * 3), 255, 320 * 3)
+    }
+    let quarter = CGRect(x: 0.5, y: 0, width: 0.5, height: 0.5)
+    guard let source = pattern.representation(using: .png, properties: [:]),
+          let original = NSBitmapImageRep(data: source) else { throw CocoaError(.fileWriteUnknown) }
+    func red(_ image: NSBitmapImageRep, _ x: Int, _ y: Int) -> CGFloat {
+        guard let color = image.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB) else {
+            fatalError("Missing RGB sample at (\(x), \(y))")
+        }
+        return color.redComponent
+    }
+    let white = red(original, 480, 120)
+    assert(white > 0.95, "Upper-right source sample was \(white)")
+    assert(red(original, 480, 360) < 0.05 && red(original, 160, 120) < 0.05)
+    guard case let .selected(jpeg, rect) = try PersonDetector.crop(source, rect: quarter),
+          let cropped = NSBitmapImageRep(data: jpeg) else {
+        fatalError("Expected a decodable image crop")
+    }
+    assert(rect == quarter && jpeg.starts(with: [0xff, 0xd8]))
+    assert(cropped.pixelsWide == 320 && cropped.pixelsHigh == 240)
+    let sample = red(cropped, 160, 120)
+    assert(sample > 0.95, "Expected white crop, got \(sample) from original \(white)")
 }

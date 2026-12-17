@@ -29,6 +29,7 @@ final class Monitor: ObservableObject {
     @Published private(set) var hasKeyFile: Bool
     @Published private(set) var history: [Entry] = []
     @Published private(set) var latestPhoto: Data?
+    @Published private(set) var subjectRect: CGRect?
     @Published private(set) var currentEntry: Entry?
     @Published private(set) var next: Date?
     @Published private(set) var error: String?
@@ -38,7 +39,7 @@ final class Monitor: ObservableObject {
     @Published private(set) var notificationIssue: String?
     private let capture: (() async throws -> Data)?
     private let analyze: (Data, String) async throws -> Assessment
-    private let detect: (Data) async throws -> Bool
+    private let detect: (Data) async throws -> SubjectSelection
     private let now: () -> Date
     private static let scheduleKey = "checkSchedule"
     private static let keyFilePath = "geminiKeyFilePath"
@@ -76,7 +77,7 @@ final class Monitor: ObservableObject {
          analyze: @escaping (Data, String) async throws -> Assessment = {
              try await Gemini.analyze(image: $0, model: $1)
          },
-         detect: @escaping (Data) async throws -> Bool = { try await PersonDetector.containsPerson($0) },
+         detect: @escaping (Data) async throws -> SubjectSelection = { try await PersonDetector.select($0) },
          now: @escaping () -> Date = Date.init, defaults: UserDefaults? = .standard) {
         self.capture = capture
         self.analyze = analyze
@@ -156,6 +157,7 @@ final class Monitor: ObservableObject {
 
     func clearPhoto() {
         latestPhoto = nil
+        subjectRect = nil
     }
 
     func checkNow() {
@@ -228,18 +230,19 @@ final class Monitor: ObservableObject {
                         prepareCapture()
                     }
                     waitingPhase = "다음 검사 대기 중"
-                    var detector = "기기"
-                    let assessment: Assessment?
+                    let inspection: Inspection
                     do {
-                        assessment = try await inspect(model: id, automatic: earliest != nil)
+                        inspection = try await inspect(model: id, automatic: earliest != nil)
                     } catch is Camera.OutsideSchedule {
                         try Task.checkCancellation()
                         earliest = now()
                         continue
                     } catch Gemini.Failure.noPerson {
                         try Task.checkCancellation()
-                        detector = "Gemini"
-                        assessment = nil
+                        inspection = .skipped("Gemini에서 사람 미감지")
+                    } catch Gemini.Failure.targetAmbiguous {
+                        try Task.checkCancellation()
+                        inspection = .skipped("Gemini 검사 대상 불명확")
                     } catch let failure as Gemini.Failure where repeating && failure.isTransient {
                         try Task.checkCancellation()
                         self.error = failure.localizedDescription
@@ -248,14 +251,14 @@ final class Monitor: ObservableObject {
                         continue
                     }
                     try Task.checkCancellation()
-                    if let result = assessment {
+                    switch inspection {
+                    case .assessed(let result):
                         let entry = Entry(result: result)
                         currentEntry = entry
                         history.insert(entry, at: 0)
                         if history.count > 20 { history.removeLast() }
                         if notifications, result.status == .adjust { notify() }
-                    } else {
-                        let reason = detector + "에서 사람 미감지"
+                    case .skipped(let reason):
                         clearPhoto()
                         phase = reason + (repeating ? " · 다음 검사 대기 중" : " · 검사 종료")
                         waitingPhase = phase
@@ -286,7 +289,12 @@ final class Monitor: ObservableObject {
         }
     }
 
-    private func inspect(model: String, automatic: Bool) async throws -> Assessment? {
+    private enum Inspection {
+        case assessed(Assessment)
+        case skipped(String)
+    }
+
+    private func inspect(model: String, automatic: Bool) async throws -> Inspection {
         try checkSession()
         let window = automatic ? schedule : nil
         let image: Data
@@ -298,14 +306,21 @@ final class Monitor: ObservableObject {
         try Task.checkCancellation()
         try Camera.check(window, at: now())
         phase = "기기에서 사람 확인 중"
-        let present = try await detect(image)
+        let selection = try await detect(image)
         try Task.checkCancellation()
         try Camera.check(window, at: now())
         try checkSession()
-        guard present else { return nil }
-        latestPhoto = image
-        phase = "Gemini 분석 중"
-        return try await analyze(image, model)
+        switch selection {
+        case .absent:
+            return .skipped("기기에서 사람 미감지")
+        case .ambiguous:
+            return .skipped("검사 대상 불명확")
+        case .selected(let jpeg, let rect):
+            subjectRect = rect
+            latestPhoto = image
+            phase = "Gemini 분석 중"
+            return .assessed(try await analyze(jpeg, model))
+        }
     }
 
     func stop() {

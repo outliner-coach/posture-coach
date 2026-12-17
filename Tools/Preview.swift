@@ -16,7 +16,10 @@ struct Preview {
         ], observation: "머리가 살짝 기울고 한쪽 어깨가 올라가 보여요.",
            tip: "양쪽 어깨에 힘을 빼고 편하게 내려 보세요.")
         let monitor = Monitor(capture: { illustration }, analyze: { _, _ in sample },
-                              detect: { _ in true }, defaults: nil)
+                              detect: { image in
+                                  let rect = CGRect(x: 0.18, y: 0.02, width: 0.64, height: 0.98)
+                                  return try PersonDetector.crop(image, rect: rect)
+                              }, defaults: nil)
         monitor.consent = true
         monitor.checkNow()
         while monitor.running { await Task.yield() }

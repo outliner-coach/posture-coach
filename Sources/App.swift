@@ -329,14 +329,27 @@ struct Dashboard: View {
                 if let data = monitor.latestPhoto {
                     if let image = NSImage(data: data) {
                         Image(nsImage: image).resizable().scaledToFit()
-                            .accessibilityLabel("이번 검사에 사용한 전체 사진")
+                            .overlay {
+                                if let rect = monitor.subjectRect {
+                                    GeometryReader { image in
+                                        Rectangle()
+                                            .strokeBorder(.green, lineWidth: 2)
+                                            .frame(width: rect.width * image.size.width,
+                                                   height: rect.height * image.size.height)
+                                            .position(x: rect.midX * image.size.width,
+                                                      y: rect.midY * image.size.height)
+                                    }
+                                    .allowsHitTesting(false)
+                                }
+                            }
+                            .accessibilityLabel("이번 검사 원본 사진. 초록색 테두리 안이 Gemini 전송 영역입니다.")
                     } else {
                         Text("사진을 표시할 수 없어요.")
                     }
                 } else {
                     VStack(spacing: 10) {
                         Image(systemName: "camera").font(.largeTitle)
-                        Text("촬영하면 분석에 쓰는 사진이 여기에 표시됩니다.")
+                        Text("촬영하면 초록색 테두리로 분석 영역을 표시해요.")
                         Text("머리와 어깨, 상체가 보이도록 앉아 주세요.").font(.callout)
                     }.foregroundStyle(.secondary).multilineTextAlignment(.center).padding(12)
                 }
@@ -443,10 +456,10 @@ struct Dashboard: View {
                 )).toggleStyle(.switch).controlSize(.small)
             }
             if let issue = monitor.notificationIssue { Text(issue).foregroundStyle(.secondary) }
-            Toggle("사람이 감지되면 사진 한 장을 Google Gemini로 전송하는 데 동의합니다.", isOn: $monitor.consent)
-            Text("배경도 함께 전송되며 API 비용이 발생할 수 있어요. 최신 사진 한 장만 메모리에 보관해요.")
+            Toggle("사진의 초록색 테두리 안쪽만 Google Gemini로 전송하는 데 동의합니다.", isOn: $monitor.consent)
+            Text("영역 안의 배경과 다른 사람도 전송될 수 있고 API 비용이 발생할 수 있어요. 최신 원본 한 장만 메모리에 보관해요.")
                 .font(.callout).foregroundStyle(.secondary)
-            Text("Mac에서 사람을 찾지 못하면 사진을 보내지 않고 이번 검사만 건너뛰어요.")
+            Text("Mac에서 화면 중앙에 크게 보이는 사람을 선택해요. 대상이 없거나 모호하면 전송 없이 이번 검사만 건너뛰어요.")
                 .font(.callout).foregroundStyle(.secondary)
             Text("주기 검사는 창을 닫아도 계속되며 앱을 다시 열거나 잠금을 해제하면 일정에 맞춰 자동 재개돼요. 자동 재개를 끄려면 ‘검사 정지’를 누르거나 동의를 해제하세요.")
                 .font(.caption).foregroundStyle(.secondary)

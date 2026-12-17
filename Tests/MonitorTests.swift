@@ -1,5 +1,11 @@
 import Foundation
 
+private let mockRect = CGRect(x: 0.25, y: 0, width: 0.5, height: 1)
+
+func mockSelection(_ frame: Data) -> SubjectSelection {
+    .selected(jpeg: Data(frame.prefix(1)), rect: mockRect)
+}
+
 @MainActor
 func waitUntil(_ condition: () -> Bool) async throws {
     for _ in 0..<200 {
@@ -33,7 +39,7 @@ func testMonitor() async throws {
             return await withCheckedContinuation { pendingAnalysis = $0 }
         }
         return result
-    }, detect: { _ in true }, now: { now }, defaults: nil)
+    }, detect: mockSelection, now: { now }, defaults: nil)
 
     assert(!monitor.running && monitor.next == nil)
     monitor.start(repeating: true)
@@ -45,12 +51,12 @@ func testMonitor() async throws {
     monitor.start(repeating: true)
     try await waitUntil { !monitor.running && monitor.history.count == 1 }
     assert(captures == 1 && analyses == 1 && monitor.next == nil)
-    assert(sentImage == image && monitor.latestPhoto == sentImage)
+    assert(sentImage == Data([1]) && monitor.latestPhoto == image && monitor.subjectRect == mockRect)
     assert(monitor.currentEntry?.id == monitor.history.first?.id)
 
     monitor.start(repeating: true)
     try await waitUntil { pendingAnalysis != nil }
-    assert(sentImage == secondImage && monitor.latestPhoto == sentImage)
+    assert(sentImage == Data([4]) && monitor.latestPhoto == secondImage && monitor.subjectRect == mockRect)
     assert(monitor.currentEntry == nil && monitor.history.count == 1)
     monitor.checkNow()
     assert(captures == 2 && analyses == 2)
@@ -67,7 +73,23 @@ func testMonitor() async throws {
     assert(monitor.next == now.addingTimeInterval(600))
     monitor.consent = false
     assert(!monitor.running && monitor.next == nil)
-    assert(monitor.latestPhoto == nil)
+    assert(monitor.latestPhoto == nil && monitor.subjectRect == nil)
+
+    var ambiguous = true
+    let group = Monitor(capture: { image }, analyze: { data, _ in
+        assert(!ambiguous && data == Data([1]))
+        return result
+    }, detect: { ambiguous ? .ambiguous : mockSelection($0) }, now: { now }, defaults: nil)
+    group.consent = true
+    group.start(repeating: true)
+    try await waitUntil { group.next == now.addingTimeInterval(600) }
+    assert(group.running && group.phase.contains("대상 불명확") && group.history.isEmpty)
+    assert(group.latestPhoto == nil && group.subjectRect == nil && group.error == nil)
+    ambiguous = false
+    group.checkNow()
+    try await waitUntil { group.next != nil && group.history.count == 1 }
+    assert(group.latestPhoto == image && group.subjectRect == mockRect)
+    group.stop()
 
     // Simulate a camera that still delivers a frame after the user stops.
     var pending: CheckedContinuation<Data, Never>?
@@ -76,7 +98,7 @@ func testMonitor() async throws {
     }, analyze: { _, _ in
         assertionFailure("A cancelled capture must never be sent for analysis")
         return result
-    }, detect: { _ in true }, now: { now }, defaults: nil)
+    }, detect: mockSelection, now: { now }, defaults: nil)
     delayed.consent = true
     delayed.start(repeating: true)
     try await waitUntil { pending != nil }
@@ -88,39 +110,39 @@ func testMonitor() async throws {
 
     let failed = Monitor(capture: { image }, analyze: { _, _ in
         throw URLError(.notConnectedToInternet)
-    }, detect: { _ in true }, now: { now }, defaults: nil)
+    }, detect: mockSelection, now: { now }, defaults: nil)
     failed.consent = true
     failed.start(repeating: false)
     try await waitUntil { !failed.running && failed.error != nil }
     assert(failed.history.isEmpty && failed.next == nil)
     assert(failed.latestPhoto == image && failed.currentEntry == nil)
     failed.clearPhoto()
-    assert(failed.latestPhoto == nil)
+    assert(failed.latestPhoto == nil && failed.subjectRect == nil)
 
     var photos = [image, secondImage]
     var requests: [Data] = []
     let periodic = Monitor(capture: { photos.removeFirst() }, analyze: { data, _ in
         requests.append(data)
         throw Gemini.Failure.timeout
-    }, detect: { _ in true }, now: { now }, defaults: nil)
+    }, detect: mockSelection, now: { now }, defaults: nil)
     periodic.consent = true
     periodic.start(repeating: true)
     try await waitUntil { periodic.next != nil }
     assert(periodic.running && periodic.next == now.addingTimeInterval(600))
     assert(periodic.error == Gemini.Failure.timeout.localizedDescription)
-    assert(periodic.history.isEmpty && requests == [image])
+    assert(periodic.history.isEmpty && requests == [Data([1])])
     now = now.addingTimeInterval(60)
     periodic.checkNow()
     assert(periodic.error == nil && periodic.next == nil)
     try await waitUntil { periodic.next != nil }
     assert(periodic.running && periodic.next == now.addingTimeInterval(600))
-    assert(periodic.error != nil && requests == [image, secondImage])
+    assert(periodic.error != nil && requests == [Data([1]), Data([4])])
     periodic.stop()
 
     let stopCases: [(Gemini.Failure, Bool)] = [(.timeout, false), (.authentication, true)]
     for (failure, repeating) in stopCases {
         let stopped = Monitor(capture: { image }, analyze: { _, _ in throw failure },
-                              detect: { _ in true }, now: { now }, defaults: nil)
+                              detect: mockSelection, now: { now }, defaults: nil)
         stopped.consent = true
         stopped.start(repeating: repeating)
         try await waitUntil { !stopped.running }
@@ -135,8 +157,9 @@ func testMonitor() async throws {
             await withCheckedContinuation { pendingMiss = $0 }
             throw Gemini.Failure.noPerson
         }
+        if attempts == 2 { throw Gemini.Failure.targetAmbiguous }
         return result
-    }, detect: { _ in true }, now: { now }, defaults: nil)
+    }, detect: mockSelection, now: { now }, defaults: nil)
     missed.consent = true
     missed.start(repeating: true)
     try await waitUntil { pendingMiss != nil }
@@ -146,8 +169,12 @@ func testMonitor() async throws {
     try await waitUntil { missed.next == now.addingTimeInterval(600) }
     assert(missed.running && missed.history.isEmpty && missed.events.first?.reason.contains("Gemini") == true)
     missed.checkNow()
+    try await waitUntil { missed.next == now.addingTimeInterval(600) }
+    assert(missed.events.first?.reason.contains("Gemini 검사 대상 불명확") == true)
+    assert(missed.running && missed.history.isEmpty && missed.latestPhoto == nil && missed.subjectRect == nil)
+    missed.checkNow()
     try await waitUntil { missed.next != nil && missed.history.count == 1 }
-    assert(attempts == 2 && missed.running)
+    assert(attempts == 3 && missed.running)
     missed.stop()
 
     // A frame arriving after lock must be discarded, even if the camera ignores cancellation.
@@ -158,9 +185,9 @@ func testMonitor() async throws {
         if frames == 1 { return await withCheckedContinuation { lateFrame = $0 } }
         return secondImage
     }, analyze: { data, _ in
-        assert(data == secondImage)
+        assert(data == Data([4]))
         return result
-    }, detect: { _ in true }, now: { now }, defaults: nil)
+    }, detect: mockSelection, now: { now }, defaults: nil)
     locked.consent = true
     locked.start(repeating: true)
     try await waitUntil { lateFrame != nil }
@@ -191,7 +218,7 @@ func testMonitor() async throws {
         Monitor(capture: {
             restoredCaptures += 1
             return image
-        }, analyze: { _, _ in result }, detect: { _ in true }, now: { now }, defaults: defaults)
+        }, analyze: { _, _ in result }, detect: mockSelection, now: { now }, defaults: defaults)
     }
     let original = reopen()
     original.consent = true
