@@ -117,7 +117,7 @@ func testMonitor() async throws {
     assert(periodic.error != nil && requests == [image, secondImage])
     periodic.stop()
 
-    let stopCases: [(Gemini.Failure, Bool)] = [(.timeout, false), (.authentication, true), (.noPerson, true)]
+    let stopCases: [(Gemini.Failure, Bool)] = [(.timeout, false), (.authentication, true)]
     for (failure, repeating) in stopCases {
         let stopped = Monitor(capture: { image }, analyze: { _, _ in throw failure },
                               detect: { _ in true }, now: { now }, defaults: nil)
@@ -126,4 +126,108 @@ func testMonitor() async throws {
         try await waitUntil { !stopped.running }
         assert(stopped.error == failure.localizedDescription && stopped.next == nil)
     }
+
+    var pendingMiss: CheckedContinuation<Void, Never>?
+    var attempts = 0
+    let missed = Monitor(capture: { image }, analyze: { _, _ in
+        attempts += 1
+        if attempts == 1 {
+            await withCheckedContinuation { pendingMiss = $0 }
+            throw Gemini.Failure.noPerson
+        }
+        return result
+    }, detect: { _ in true }, now: { now }, defaults: nil)
+    missed.consent = true
+    missed.start(repeating: true)
+    try await waitUntil { pendingMiss != nil }
+    assert(missed.latestPhoto == image)
+    missed.clearPhoto()
+    pendingMiss?.resume()
+    try await waitUntil { missed.next == now.addingTimeInterval(600) }
+    assert(missed.running && missed.history.isEmpty && missed.events.first?.reason.contains("Gemini") == true)
+    missed.checkNow()
+    try await waitUntil { missed.next != nil && missed.history.count == 1 }
+    assert(attempts == 2 && missed.running)
+    missed.stop()
+
+    // A frame arriving after lock must be discarded, even if the camera ignores cancellation.
+    var lateFrame: CheckedContinuation<Data, Never>?
+    var frames = 0
+    let locked = Monitor(capture: {
+        frames += 1
+        if frames == 1 { return await withCheckedContinuation { lateFrame = $0 } }
+        return secondImage
+    }, analyze: { data, _ in
+        assert(data == secondImage)
+        return result
+    }, detect: { _ in true }, now: { now }, defaults: nil)
+    locked.consent = true
+    locked.start(repeating: true)
+    try await waitUntil { lateFrame != nil }
+    locked.setPaused(true, reason: "화면 잠금")
+    assert(locked.running && locked.paused && locked.events.first?.date == now)
+    lateFrame?.resume(returning: image)
+    locked.checkNow()
+    now = scheduleDate(19, 12, 0)
+    locked.setPaused(false, reason: "잠금 해제")
+    try await waitUntil { locked.next == scheduleDate(21, 9, 30) }
+    assert(!locked.paused && frames == 1 && locked.history.isEmpty)
+    locked.setPaused(true, reason: "잠자기")
+    now = scheduleDate(21, 10, 30)
+    locked.setPaused(false, reason: "깨우기")
+    try await waitUntil { locked.history.count == 1 && locked.next != nil }
+    assert(frames == 2 && locked.next == now.addingTimeInterval(600))
+    locked.setPaused(true, reason: "화면 잠금")
+    locked.stop()
+    locked.setPaused(false, reason: "잠금 해제")
+    assert(!locked.running && locked.next == nil)
+
+    // An isolated suite simulates reopening the app before the next scheduled check.
+    let suite = "PostureCoachTests." + UUID().uuidString
+    let defaults = UserDefaults(suiteName: suite)!
+    defer { defaults.removePersistentDomain(forName: suite) }
+    var restoredCaptures = 0
+    func reopen() -> Monitor {
+        Monitor(capture: {
+            restoredCaptures += 1
+            return image
+        }, analyze: { _, _ in result }, detect: { _ in true }, now: { now }, defaults: defaults)
+    }
+    let original = reopen()
+    original.consent = true
+    original.checkNow()
+    try await waitUntil { !original.running }
+    assert(!reopen().running)
+    original.minutes = 15
+    original.start(repeating: true)
+    try await waitUntil { original.next == now.addingTimeInterval(900) }
+    let restored = reopen()
+    try await waitUntil { restored.running && restored.next == original.next }
+    assert(restored.consent && restored.minutes == 15 && restoredCaptures == 2)
+    assert(restored.latestPhoto == nil && restored.history.isEmpty)
+    restored.setPaused(true, reason: "화면 잠금")
+    restored.checkNow()
+    assert(restored.paused && restored.next == nil)
+    restored.setPaused(false, reason: "잠금 해제")
+    try await waitUntil { restored.next == original.next }
+    assert(restoredCaptures == 2)
+    original.stop()
+    restored.stop()
+    let stopped = reopen()
+    assert(!stopped.running && stopped.events.first?.date == now)
+    stopped.consent = true
+    stopped.start(repeating: true)
+    try await waitUntil { stopped.next != nil }
+    stopped.consent = false
+    let revoked = reopen()
+    assert(!revoked.running && !revoked.consent && revoked.next == nil)
+
+    // Never fall back to the default hours for an unreadable schedule.
+    revoked.consent = true
+    revoked.start(repeating: true)
+    try await waitUntil { revoked.next != nil }
+    defaults.set(Data([0xFF]), forKey: "checkSchedule")
+    let invalid = reopen()
+    assert(!invalid.running && !invalid.consent && invalid.next == nil)
+    revoked.stop()
 }

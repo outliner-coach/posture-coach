@@ -66,7 +66,12 @@ func testSchedule() async throws {
     }, detect: { _ in false }, now: { monday }, defaults: nil)
     empty.consent = true
     empty.start(repeating: true)
-    try await waitUntil { !empty.running && empty.phase.contains("사람") }
+    try await waitUntil { empty.next == monday.addingTimeInterval(600) }
+    assert(empty.running && empty.latestPhoto == nil && empty.history.isEmpty)
+    assert(empty.events.first?.date == monday && empty.events.first?.reason.isEmpty == false)
+    empty.stop()
+    empty.checkNow()
+    try await waitUntil { !empty.running }
     assert(empty.next == nil && empty.latestPhoto == nil && empty.history.isEmpty)
 
     // A synthetic gray frame exercises the local Vision detector without a camera.

@@ -26,7 +26,7 @@ struct PostureCoachApp: App {
         MenuBarExtra {
             Tray(monitor: monitor)
         } label: {
-            Image(systemName: monitor.running ? "figure.seated.side" : "pause.circle")
+            Image(systemName: monitor.running && !monitor.paused ? "figure.seated.side" : "pause.circle")
                 .accessibilityLabel("Posture Coach")
         }
     }
@@ -96,7 +96,7 @@ private struct Tray: View {
 
     var body: some View {
         Text(monitor.phase)
-        if let date = monitor.next { Text(nextCheckLabel(date)) }
+        if !monitor.paused, let date = monitor.next { Text(nextCheckLabel(date)) }
         if monitor.error != nil {
             Text(monitor.next == nil ? "검사 실패 · 앱에서 확인하세요" : "이번 검사 실패 · 다음 예약 유지")
         } else if let entry = monitor.currentEntry {
@@ -107,17 +107,17 @@ private struct Tray: View {
             openWindow(id: "dashboard")
             NSApp.activate(ignoringOtherApps: true)
         }
-        if monitor.ready || monitor.next != nil {
+        if !monitor.paused && (monitor.ready || monitor.next != nil) {
             Button("지금 검사") { monitor.checkNow() }
         }
         if monitor.running {
             Button("검사 정지") { monitor.stop() }
-        } else if monitor.ready {
+        } else if monitor.ready && !monitor.paused {
             Button("주기 검사 시작") { monitor.start(repeating: true) }
                 .disabled(!monitor.schedule.isValid)
         }
         Divider()
-        Button("종료") { monitor.stop(); NSApp.terminate(nil) }
+        Button("종료") { NSApp.terminate(nil) }
     }
 }
 
@@ -137,9 +137,9 @@ struct Dashboard: View {
     private var actions: some View {
         HStack {
             if monitor.running {
-                if let next = monitor.next { Text(nextCheckLabel(next)).monospacedDigit() }
+                if !monitor.paused, let next = monitor.next { Text(nextCheckLabel(next)).monospacedDigit() }
                 Spacer()
-                if monitor.next != nil {
+                if !monitor.paused && monitor.next != nil {
                     Button("지금 검사") { monitor.checkNow() }
                 }
                 Button("검사 정지") { monitor.stop() }.buttonStyle(.borderedProminent)
@@ -150,7 +150,7 @@ struct Dashboard: View {
                     .buttonStyle(.borderedProminent)
                     .disabled(!monitor.schedule.isValid)
             }
-        }.disabled(!monitor.running && !monitor.ready).controlSize(.large)
+        }.disabled(!monitor.running && (!monitor.ready || monitor.paused)).controlSize(.large)
     }
 
     private func content(sideBySide: Bool) -> some View {
@@ -159,12 +159,13 @@ struct Dashboard: View {
                 HStack {
                     Text("앉은 자세 확인").font(.title.bold())
                     Spacer()
-                    if monitor.running && monitor.next == nil {
+                    if monitor.running && !monitor.paused && monitor.next == nil {
                         ProgressView().controlSize(.small)
                     }
                     Text(monitor.phase)
                         .foregroundStyle(monitor.running ? Color.teal : Color.secondary)
                 }
+                eventHistory
                 result(sideBySide: sideBySide)
                 controls
                 DisclosureGroup("모델 설정") {
@@ -209,6 +210,27 @@ struct Dashboard: View {
                     }
                 }
             }.padding(24)
+        }
+    }
+
+    @ViewBuilder
+    private var eventHistory: some View {
+        if let latest = monitor.events.first {
+            DisclosureGroup {
+                ForEach(monitor.events) { event in
+                    HStack(alignment: .firstTextBaseline) {
+                        Text(event.date, format: .dateTime.month().day().hour().minute().second())
+                            .monospacedDigit().foregroundStyle(.secondary)
+                        Text(event.reason)
+                    }.frame(maxWidth: .infinity, alignment: .leading).padding(.top, 4)
+                }
+            } label: {
+                HStack(alignment: .firstTextBaseline) {
+                    Text("상태 기록").bold()
+                    Text(latest.date, format: .dateTime.month().day().hour().minute().second())
+                    Text(latest.reason)
+                }
+            }.font(.callout)
         }
     }
 
@@ -277,7 +299,7 @@ struct Dashboard: View {
             if let issue = monitor.error {
                 Label(issue, systemImage: "exclamationmark.triangle")
                     .foregroundStyle(.orange).textSelection(.enabled)
-                if let next = monitor.next {
+                if !monitor.paused, let next = monitor.next {
                     Label(nextCheckLabel(next) + "에 새 사진으로 검사합니다.", systemImage: "calendar.badge.clock")
                         .font(.callout).foregroundStyle(.secondary)
                 }
@@ -421,12 +443,12 @@ struct Dashboard: View {
                 )).toggleStyle(.switch).controlSize(.small)
             }
             if let issue = monitor.notificationIssue { Text(issue).foregroundStyle(.secondary) }
-            Toggle("검사마다 사진 한 장을 Google Gemini로 전송하는 데 동의합니다.", isOn: $monitor.consent)
+            Toggle("사람이 감지되면 사진 한 장을 Google Gemini로 전송하는 데 동의합니다.", isOn: $monitor.consent)
             Text("배경도 함께 전송되며 API 비용이 발생할 수 있어요. 최신 사진 한 장만 메모리에 보관해요.")
                 .font(.callout).foregroundStyle(.secondary)
-            Text("사람이 감지되지 않으면 사진을 전송하지 않고 검사를 즉시 정지해요.")
+            Text("Mac에서 사람을 찾지 못하면 사진을 보내지 않고 이번 검사만 건너뛰어요.")
                 .font(.callout).foregroundStyle(.secondary)
-            Text("주기 검사는 선택한 요일과 시간대에만 진행돼요. 창을 닫아도 계속되며 메뉴 막대에서 정지할 수 있어요. 일정 밖에서도 ‘지금 검사’는 가능해요.")
+            Text("주기 검사는 창을 닫아도 계속되며 앱을 다시 열거나 잠금을 해제하면 일정에 맞춰 자동 재개돼요. 자동 재개를 끄려면 ‘검사 정지’를 누르거나 동의를 해제하세요.")
                 .font(.caption).foregroundStyle(.secondary)
         }.fixedSize(horizontal: false, vertical: true)
     }
