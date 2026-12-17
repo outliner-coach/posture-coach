@@ -4,6 +4,12 @@ A native macOS app that checks your sitting posture with Gemini and suggests one
 
 MacBook 내장 카메라로 앉은 자세를 확인하는 macOS 14 이상용 앱입니다. [Gemini 3.8 Flash](https://ai.google.dev/gemini-api/docs/models/gemini-3.8-flash)가 사진에 보이는 머리·어깨·몸통의 정렬을 살펴보고 한국어로 관찰 결과와 팁 한 가지를 제공합니다.
 
+<p align="center">
+  <img src="docs/posture-coach.png" width="720" alt="Posture Coach에서 앉은 자세와 항목별 검사 결과를 보여 주는 예시 화면">
+  <br>
+  <sub>예시 화면에는 가상의 인물 일러스트와 모의 검사 결과를 사용했습니다.</sub>
+</p>
+
 ## 빠른 시작
 
 macOS 14 이상과 내장 카메라가 있는 MacBook, Swift 컴파일러가 포함된 Xcode Command Line Tools가 필요합니다. 자세 분석에는 인터넷 연결과 Gemini API 키가 필요합니다.
